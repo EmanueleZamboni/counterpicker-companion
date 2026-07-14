@@ -17,12 +17,11 @@ jobs:
           - os: windows-latest
             artifact: CounterPickerCompanion-windows
             out: CounterPickerCompanion.exe
-          - os: macos-latest        # Apple Silicon (arm64)
+          - os: macos-latest        # Apple Silicon (arm64) — covers modern Macs
             artifact: CounterPickerCompanion-macos-arm64
             out: CounterPickerCompanion.command
-          - os: macos-13            # Intel (x86_64)
-            artifact: CounterPickerCompanion-macos-intel
-            out: CounterPickerCompanion.command
+          # Intel Macs: run from source with Python (macos-13 runners are too
+          # scarce to build reliably; the bridge runs on any Mac with Python 3).
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
