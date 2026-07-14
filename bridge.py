@@ -18,6 +18,7 @@ Stop: Ctrl+C / close the window.
 
 import base64
 import json
+import os
 import re
 import ssl
 import subprocess
@@ -35,6 +36,38 @@ _ssl_ctx.check_hostname = False          # the client uses a self-signed cert
 _ssl_ctx.verify_mode = ssl.CERT_NONE     # (localhost only — this is expected)
 
 IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+
+
+def _creds_from_cmdline(out):
+    m_port = re.search(r"--app-port=(\d+)", out)
+    m_tok = re.search(r"--remoting-auth-token=([\w-]+)", out)
+    if m_port and m_tok:
+        auth = base64.b64encode(f"riot:{m_tok.group(1)}".encode()).decode()
+        return m_port.group(1), auth
+    return None
+
+
+def _creds_from_lockfile():
+    """The lockfile (name:pid:port:token:protocol) is the most reliable source,
+    especially on macOS where `ps` can truncate the long command line."""
+    paths = []
+    if IS_MAC:
+        paths += [
+            os.path.expanduser("~/Library/Application Support/Riot Games/"
+                               "League of Legends/lockfile"),
+            "/Applications/League of Legends.app/Contents/LoL/lockfile",
+        ]
+    for p in paths:
+        try:
+            with open(p) as f:
+                parts = f.read().strip().split(":")
+            if len(parts) >= 5:
+                auth = base64.b64encode(f"riot:{parts[3]}".encode()).decode()
+                return parts[2], auth
+        except Exception:
+            pass
+    return None
 
 
 def find_client():
@@ -46,18 +79,17 @@ def find_client():
                  "(Get-CimInstance Win32_Process -Filter \"Name='LeagueClientUx.exe'\").CommandLine"],
                 capture_output=True, text=True, timeout=15,
                 creationflags=subprocess.CREATE_NO_WINDOW).stdout or ""
-        else:  # macOS
-            out = subprocess.run(["ps", "-A", "-o", "args"],
-                                 capture_output=True, text=True, timeout=15).stdout or ""
-            out = "\n".join(l for l in out.splitlines() if "LeagueClientUx" in l)
+            return _creds_from_cmdline(out)
+        # macOS: lockfile first, process command line as fallback
+        c = _creds_from_lockfile()
+        if c:
+            return c
+        out = subprocess.run(["ps", "-Ao", "command="],
+                             capture_output=True, text=True, timeout=15).stdout or ""
+        out = "\n".join(l for l in out.splitlines() if "LeagueClientUx" in l)
+        return _creds_from_cmdline(out)
     except Exception:
         return None
-    m_port = re.search(r"--app-port=(\d+)", out)
-    m_tok = re.search(r"--remoting-auth-token=([\w-]+)", out)
-    if not (m_port and m_tok):
-        return None
-    auth = base64.b64encode(f"riot:{m_tok.group(1)}".encode()).decode()
-    return m_port.group(1), auth
 
 
 class Client:
