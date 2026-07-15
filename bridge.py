@@ -325,7 +325,117 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
 
+def _serve_forever():
+    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+
+
+def _hide_windows_console():
+    """When the GUI is up we don't need the black console behind it."""
+    if IS_WIN:
+        try:
+            import ctypes
+            wnd = ctypes.windll.kernel32.GetConsoleWindow()
+            if wnd:
+                ctypes.windll.user32.ShowWindow(wnd, 0)  # SW_HIDE
+        except Exception:
+            pass
+
+
+# palette (matches the website)
+BG, PANEL = "#010a13", "#0a1420"
+GOLD, GOLD_LIGHT = "#c8aa6e", "#f0e6d2"
+TEAL, GREY, GREY_DIM = "#0ac8b9", "#a09b8c", "#5b5a56"
+
+
+def _draw_emblem(cv):
+    """Hextech crest (shield + targeting reticle + teal core), scaled 2x from the
+    64-unit logo so it matches the site's favicon/logo."""
+    s = 2.0
+    ox = oy = 6
+
+    def p(x, y):
+        return (ox + x * s, oy + y * s)
+
+    shield = [p(32, 4), p(56, 13), p(56, 33), p(48, 50),
+              p(32, 64), p(16, 50), p(8, 33), p(8, 13)]
+    cv.create_polygon([c for pt in shield for c in pt],
+                      outline=GOLD, fill=BG, width=3, joinstyle="round")
+    cx, cy, r = ox + 32 * s, oy + 32 * s, 13 * s
+    cv.create_oval(cx - r, cy - r, cx + r, cy + r, outline=GOLD, width=2)
+    for a, b in [((32, 13), (32, 21)), ((32, 43), (32, 51)),
+                 ((13, 32), (21, 32)), ((43, 32), (51, 32))]:
+        cv.create_line(*p(*a), *p(*b), fill=GOLD, width=3, capstyle="round")
+    core = [p(32, 25), p(39, 32), p(32, 39), p(25, 32)]
+    cv.create_polygon([c for pt in core for c in pt], fill=TEAL, outline="")
+    inner = [p(32, 29), p(35, 32), p(32, 35), p(29, 32)]
+    cv.create_polygon([c for pt in inner for c in pt], fill=GOLD_LIGHT, outline="")
+
+
+def run_gui():
+    import tkinter as tk
+
+    root = tk.Tk()
+    root.title("LoL Counter Picker Companion")
+    root.configure(bg=BG)
+    root.resizable(False, False)
+    W, H = 360, 372
+    try:
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        root.geometry(f"{W}x{H}+{(sw - W) // 2}+{(sh - H) // 3}")
+    except Exception:
+        root.geometry(f"{W}x{H}")
+
+    tk.Frame(root, bg=GOLD, height=3).pack(fill="x")           # gold top rule
+    body = tk.Frame(root, bg=BG)
+    body.pack(fill="both", expand=True, padx=28, pady=(22, 20))
+
+    cv = tk.Canvas(body, width=140, height=150, bg=BG, highlightthickness=0)
+    cv.pack()
+    _draw_emblem(cv)
+
+    tk.Label(body, text="LoL Counter Picker", bg=BG, fg=GOLD_LIGHT,
+             font=("Georgia", 17, "bold")).pack(pady=(8, 0))
+    tk.Label(body, text="C O M P A N I O N", bg=BG, fg=GOLD,
+             font=("Segoe UI", 9, "bold")).pack(pady=(2, 14))
+
+    status = tk.Label(body, text="●  Waiting for League…", bg=BG, fg=GREY,
+                      font=("Segoe UI", 10))
+    status.pack()
+    tk.Label(body, text="Keep this open while you play.\nClose it any time to stop.",
+             bg=BG, fg=GREY_DIM, font=("Segoe UI", 9), justify="center").pack(pady=(10, 16))
+
+    def close():
+        os._exit(0)
+
+    btn = tk.Button(body, text="Close", command=close, bg=PANEL, fg=GOLD_LIGHT,
+                    activebackground=GOLD, activeforeground=BG, relief="flat",
+                    font=("Segoe UI", 10, "bold"), padx=26, pady=7,
+                    cursor="hand2", borderwidth=0)
+    btn.pack()
+    root.protocol("WM_DELETE_WINDOW", close)
+
+    def poll():
+        connected = bool(client.conn) or bool(find_client())
+        if connected:
+            status.config(text="●  League detected — you're all set", fg=TEAL)
+        else:
+            status.config(text="●  Waiting for League…", fg=GREY)
+        root.after(4000, poll)
+
+    root.after(600, poll)
+    _hide_windows_console()
+    root.mainloop()
+
+
 if __name__ == "__main__":
+    threading.Thread(target=_serve_forever, daemon=True).start()
+    force_console = "--console" in sys.argv or os.environ.get("COMPANION_CONSOLE")
+    if not force_console:
+        try:
+            run_gui()
+            sys.exit(0)
+        except Exception:
+            pass  # no display / Tk unavailable -> fall back to the console below
     print("=" * 56)
     print("  CounterPicker Companion  -  running")
     print("=" * 56)
@@ -333,13 +443,9 @@ if __name__ == "__main__":
     print("  Leave this window open while you play League.")
     print("  Close it any time to stop - nothing keeps running.")
     print()
-    print("  What it does: reads your champ select / live game")
-    print("  from YOUR League client and shares it only with the")
-    print("  LoL Counter Picker tab in your browser (localhost).")
-    print("  It never clicks, writes, or sends data anywhere else.")
-    print()
     print(f"  Listening on http://127.0.0.1:{PORT}")
     try:
-        ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+        while True:
+            time.sleep(3600)
     except KeyboardInterrupt:
         pass
