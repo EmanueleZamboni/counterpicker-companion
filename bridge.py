@@ -378,7 +378,7 @@ def run_gui():
     root.title("LoL Counter Picker Companion")
     root.configure(bg=BG)
     root.resizable(False, False)
-    W, H = 360, 372
+    W, H = 360, 424
     try:
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
         root.geometry(f"{W}x{H}+{(sw - W) // 2}+{(sh - H) // 3}")
@@ -407,11 +407,18 @@ def run_gui():
     def close():
         os._exit(0)
 
-    btn = tk.Button(body, text="Close", command=close, bg=PANEL, fg=GOLD_LIGHT,
-                    activebackground=GOLD, activeforeground=BG, relief="flat",
-                    font=("Segoe UI", 10, "bold"), padx=26, pady=7,
-                    cursor="hand2", borderwidth=0)
-    btn.pack()
+    def open_site():
+        import webbrowser
+        webbrowser.open("https://lolcounterpicker.com")
+
+    tk.Button(body, text="Open LoL Counter Picker", command=open_site, bg=GOLD, fg=BG,
+              activebackground=GOLD_LIGHT, activeforeground=BG, relief="flat",
+              font=("Segoe UI", 10, "bold"), padx=22, pady=8,
+              cursor="hand2", borderwidth=0).pack(pady=(0, 9))
+    tk.Button(body, text="Close", command=close, bg=PANEL, fg=GREY,
+              activebackground=PANEL, activeforeground=GOLD_LIGHT, relief="flat",
+              font=("Segoe UI", 9), padx=18, pady=4,
+              cursor="hand2", borderwidth=0).pack()
     root.protocol("WM_DELETE_WINDOW", close)
 
     def poll():
