@@ -33,9 +33,12 @@ jobs:
 
       # --windowed = GUI subsystem: Windows never creates a console, so launching the app
       # doesn't flash a terminal before the window appears.
+      # --add-data companion.ico = the icon must also exist as a FILE at runtime: --icon only
+      # brands the exe, while Tk needs to load it via iconbitmap() or the window (and so the
+      # taskbar button) falls back to Tk's default feather icon.
       - name: Build (Windows)
         if: runner.os == 'Windows'
-        run: pyinstaller --onefile --windowed --name CounterPickerCompanion --icon companion.ico bridge.py
+        run: pyinstaller --onefile --windowed --name CounterPickerCompanion --icon companion.ico --add-data "companion.ico;." bridge.py
 
       - name: Build (macOS)
         if: runner.os == 'macOS'

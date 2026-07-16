@@ -408,98 +408,187 @@ def _draw_emblem(cv, scale=1.0, ox=None, oy=None):
     cv.create_polygon([c for pt in inner for c in pt], fill=GOLD_LIGHT, outline="")
 
 
-SHAPE_KEY = "#ff00fe"   # colour keyed to transparent for the shaped window (never used in art)
+APP_ID   = "EmanueleZamboni.CounterPicker.Companion"
+RUN_KEY  = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "CounterPickerCompanion"
+
+
+def _icon_path():
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    p = os.path.join(base, "companion.ico")
+    return p if os.path.exists(p) else None
+
+
+def _install_dir():
+    return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "CounterPicker")
+
+
+def _installed_exe():
+    return os.path.join(_install_dir(), "CounterPickerCompanion.exe")
+
+
+def _is_frozen():
+    return bool(getattr(sys, "frozen", False))
+
+
+def autostart_enabled():
+    if not IS_WIN:
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            val, _ = winreg.QueryValueEx(k, RUN_NAME)
+            return bool(val)
+    except Exception:
+        return False
+
+
+def autostart_set(on):
+    """ON  = install a copy under %LOCALAPPDATA%\\CounterPicker and register it in the
+             HKCU Run key (per-user, NO admin prompt). It starts hidden at login and
+             only shows itself once League is actually running (--autostart).
+       OFF = delete the Run entry and the installed copy. Nothing is left behind:
+             unchecked really means portable."""
+    if not IS_WIN:
+        raise RuntimeError("Auto-start is Windows-only for now.")
+    import winreg
+    if on:
+        if not _is_frozen():
+            raise RuntimeError("Auto-start needs the packaged .exe (you're running from source).")
+        os.makedirs(_install_dir(), exist_ok=True)
+        dest = _installed_exe()
+        if os.path.abspath(sys.executable).lower() != os.path.abspath(dest).lower():
+            import shutil
+            shutil.copy2(sys.executable, dest)
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, '"%s" --autostart' % dest)
+    else:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+                winreg.DeleteValue(k, RUN_NAME)
+        except OSError:
+            pass
+        dest = _installed_exe()
+        try:    # never delete the copy we're currently running from
+            if os.path.exists(dest) and os.path.abspath(sys.executable).lower() != os.path.abspath(dest).lower():
+                os.remove(dest)
+                os.rmdir(_install_dir())
+        except OSError:
+            pass
+
+
+def _force_taskbar_button(root):
+    """An overrideredirect window (what lets us draw our own title bar) is invisible to
+    the taskbar by default — that's why the shield build had no icon. Swapping
+    WS_EX_TOOLWINDOW for WS_EX_APPWINDOW puts the button back."""
+    if not IS_WIN:
+        return
+    try:
+        import ctypes
+        GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW = -20, 0x00040000, 0x00000080
+        u = ctypes.windll.user32
+        root.update_idletasks()
+        hwnd = u.GetParent(root.winfo_id()) or root.winfo_id()
+        get = getattr(u, "GetWindowLongPtrW", u.GetWindowLongW)
+        setl = getattr(u, "SetWindowLongPtrW", u.SetWindowLongW)
+        style = (get(hwnd, GWL_EXSTYLE) & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW
+        setl(hwnd, GWL_EXSTYLE, style)
+        root.withdraw()
+        root.after(10, root.deiconify)
+    except Exception:
+        pass
+
+
+_was_hidden = False
 
 
 def run_gui():
+    global _was_hidden
     sc = _enable_dpi_awareness()        # MUST precede Tk() or the window renders blurry
     import tkinter as tk
 
     def px(v):                          # pixel sizes don't follow tk scaling — scale them here
         return max(1, int(round(v * sc)))
 
+    if IS_WIN:                          # taskbar groups by AppUserModelID and uses our icon
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+        except Exception:
+            pass
+
     root = tk.Tk()
-    # fonts are given in points, so tk scaling makes them render at native DPI (crisp, not stretched)
     try:
         root.tk.call("tk", "scaling", sc * 1.3333)
     except Exception:
         pass
     root.title("LoL Counter Picker Companion")
+    ico = _icon_path()
+    if ico:
+        try:
+            root.iconbitmap(default=ico)
+        except Exception:
+            pass
 
-    # Shield-shaped window: borderless, with one colour keyed out so only the crest shows.
-    # -transparentcolor is Windows-only; everywhere else keep a normal rectangular window.
-    shaped = IS_WIN
-    if shaped:
+    # Plain square window, but we draw the title bar ourselves so it matches the site.
+    custom_bar = IS_WIN
+    if custom_bar:
         try:
             root.overrideredirect(True)
-            root.wm_attributes("-transparentcolor", SHAPE_KEY)
         except Exception:
-            shaped = False
-            try:
-                root.overrideredirect(False)
-            except Exception:
-                pass
-    root.configure(bg=SHAPE_KEY if shaped else BG)
+            custom_bar = False
+    root.configure(bg=BG)
     root.resizable(False, False)
 
-    W, H = px(380), px(560)
+    W, H = px(380), px(470)
     try:
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-        root.geometry(f"{W}x{H}+{(sw - W) // 2}+{(sh - H) // 3}")
+        root.geometry("%dx%d+%d+%d" % (W, H, (sw - W) // 2, (sh - H) // 3))
     except Exception:
-        root.geometry(f"{W}x{H}")
+        root.geometry("%dx%d" % (W, H))
 
-    cv = tk.Canvas(root, width=W, height=H, bg=SHAPE_KEY if shaped else BG,
-                   highlightthickness=0, bd=0)
-    cv.pack(fill="both", expand=True)
-
-    # crest silhouette: wide body for the text, tapering to a point at the bottom
-    pts = [(0.068 * W, 0.052 * H), (0.50 * W, 0.017 * H), (0.932 * W, 0.052 * H),
-           (0.932 * W, 0.600 * H), (0.50 * W, 0.983 * H), (0.068 * W, 0.600 * H)]
-    if shaped:
-        cv.create_polygon([c for p in pts for c in p], fill=BG,
-                          outline=GOLD, width=px(3), joinstyle="round")
-        inner = [(W / 2 + (x - W / 2) * 0.92, H * 0.05 + (y - H * 0.05) * 0.94) for x, y in pts]
-        cv.create_polygon([c for p in inner for c in p], fill="",
-                          outline=GOLD_DARK, width=px(1), joinstyle="round")
-    else:
-        cv.create_rectangle(0, 0, W, H, fill=BG, outline="")
-        cv.create_line(0, px(2), W, px(2), fill=GOLD, width=px(3))
-
-    _draw_emblem(cv, sc * 0.9, ox=W / 2 - 57.6 * sc, oy=px(58))
-
-    cv.create_text(W / 2, px(212), text="LoL Counter Picker", fill=GOLD_LIGHT,
-                   font=("Georgia", 16, "bold"))
-    cv.create_text(W / 2, px(238), text="C O M P A N I O N", fill=GOLD,
-                   font=("Segoe UI", 8, "bold"))
-    status = cv.create_text(W / 2, px(274), text="●  Waiting for League…", fill=GREY,
-                            font=("Segoe UI", 10))
-    cv.create_text(W / 2, px(308), text="Keep this open while you play.",
-                   fill=GREY_DIM, font=("Segoe UI", 9))
-    cv.create_text(W / 2, px(328), text="Close it any time to stop.",
-                   fill=GREY_DIM, font=("Segoe UI", 9))
+    BAR = px(34)
+    outer = tk.Frame(root, bg=GOLD_DARK, bd=0)      # 1px gold hairline around the app
+    outer.pack(fill="both", expand=True)
+    shell = tk.Frame(outer, bg=BG, bd=0)
+    shell.pack(fill="both", expand=True, padx=px(1), pady=px(1))
 
     def close():
         os._exit(0)
 
-    def open_site():
-        import webbrowser
-        webbrowser.open("https://lolcounterpicker.com")
+    # ---- custom title bar -------------------------------------------------
+    bar = tk.Frame(shell, bg=PANEL, height=BAR)
+    bar.pack(fill="x", side="top")
+    bar.pack_propagate(False)
+    ttl = tk.Label(bar, text="  LoL Counter Picker", bg=PANEL, fg=GOLD_LIGHT,
+                   font=("Georgia", 10, "bold"))
+    ttl.pack(side="left", padx=px(6))
 
-    open_btn = tk.Button(root, text="Open LoL Counter Picker", command=open_site, bg=GOLD, fg=BG,
-                         activebackground=GOLD_LIGHT, activeforeground=BG, relief="flat",
-                         font=("Segoe UI", 10, "bold"), padx=px(14), pady=px(7),
-                         cursor="hand2", borderwidth=0)
-    cv.create_window(W / 2, px(374), window=open_btn)
-    close_btn = tk.Button(root, text="Close", command=close, bg=BG, fg=GREY,
-                          activebackground=BG, activeforeground=GOLD_LIGHT, relief="flat",
-                          font=("Segoe UI", 9), padx=px(10), pady=px(3),
-                          cursor="hand2", borderwidth=0, highlightthickness=0)
-    cv.create_window(W / 2, px(424), window=close_btn)
-    root.protocol("WM_DELETE_WINDOW", close)
+    def _bar_btn(txt, cmd, hover):
+        b = tk.Label(bar, text=txt, bg=PANEL, fg=GREY, font=("Segoe UI", 11),
+                     padx=px(12), cursor="hand2")
+        b.pack(side="right", fill="y")
+        b.bind("<Button-1>", lambda e: cmd())
+        b.bind("<Enter>", lambda e: b.config(bg=hover, fg=GOLD_LIGHT))
+        b.bind("<Leave>", lambda e: b.config(bg=PANEL, fg=GREY))
+        return b
 
-    # borderless window: the crest itself is the drag handle; Esc also closes
-    if shaped:
+    def minimize():
+        # Tk refuses to iconify an override-redirect window, so drop the flag first;
+        # <Map> puts it back (and re-asserts the taskbar style) on restore.
+        if custom_bar:
+            root.overrideredirect(False)
+        root.iconify()
+
+    def _on_map(_e=None):
+        if custom_bar and root.state() == "normal" and not root.overrideredirect():
+            root.overrideredirect(True)
+            _force_taskbar_button(root)
+
+    if custom_bar:
+        _bar_btn("X", close, "#8c2f39")
+        _bar_btn("-", minimize, GOLD_DARK)
+        root.bind("<Map>", _on_map)
         drag = {}
 
         def _grab(e):
@@ -507,24 +596,93 @@ def run_gui():
 
         def _move(e):
             if drag:
-                root.geometry(f"+{e.x_root - drag['x']}+{e.y_root - drag['y']}")
+                root.geometry("+%d+%d" % (e.x_root - drag["x"], e.y_root - drag["y"]))
 
-        cv.bind("<Button-1>", _grab)
-        cv.bind("<B1-Motion>", _move)
-        root.bind("<Escape>", lambda e: close())
+        for w in (bar, ttl):
+            w.bind("<Button-1>", _grab, add="+")
+            w.bind("<B1-Motion>", _move, add="+")
+
+    # ---- body -------------------------------------------------------------
+    BH = H - BAR - px(2)
+    cv = tk.Canvas(shell, width=W - px(2), height=BH, bg=BG, highlightthickness=0, bd=0)
+    cv.pack(fill="both", expand=True)
+    CW = (W - px(2)) / 2
+
+    _draw_emblem(cv, sc * 0.75, ox=CW - 48 * sc, oy=px(18))
+
+    cv.create_text(CW, px(132), text="C O M P A N I O N", fill=GOLD, font=("Segoe UI", 8, "bold"))
+    status = cv.create_text(CW, px(164), text="●  Waiting for League...", fill=GREY,
+                            font=("Segoe UI", 10))
+    cv.create_text(CW, px(196), text="Keep this open while you play.", fill=GREY_DIM,
+                   font=("Segoe UI", 9))
+
+    def open_site():
+        import webbrowser
+        webbrowser.open("https://lolcounterpicker.com")
+
+    open_btn = tk.Button(shell, text="Open LoL Counter Picker", command=open_site, bg=GOLD, fg=BG,
+                         activebackground=GOLD_LIGHT, activeforeground=BG, relief="flat",
+                         font=("Segoe UI", 10, "bold"), padx=px(14), pady=px(7),
+                         cursor="hand2", borderwidth=0)
+    cv.create_window(CW, px(240), window=open_btn)
+
+    # ---- optional auto-start ---------------------------------------------
+    ON_NOTE = ("Installed. It waits quietly in the background and opens itself "
+               "when League starts.")
+    OFF_NOTE = "Portable: nothing installed, nothing in the registry."
+    auto = tk.BooleanVar(value=autostart_enabled())
+    note = cv.create_text(CW, px(324), text="", fill=GREY_DIM, font=("Segoe UI", 8),
+                          width=W - px(50), justify="center")
+
+    def on_toggle():
+        try:
+            autostart_set(auto.get())
+            cv.itemconfig(note, text=ON_NOTE if auto.get() else OFF_NOTE,
+                          fill=TEAL if auto.get() else GREY_DIM)
+        except Exception as ex:
+            auto.set(not auto.get())            # roll the checkbox back, it didn't happen
+            cv.itemconfig(note, text=str(ex), fill="#e0674f")
+
+    chk = tk.Checkbutton(shell, text="Start with Windows, open when League does", variable=auto,
+                         command=on_toggle, bg=BG, fg=GREY, selectcolor=PANEL,
+                         activebackground=BG, activeforeground=GOLD_LIGHT, font=("Segoe UI", 9),
+                         cursor="hand2", borderwidth=0, highlightthickness=0, anchor="w")
+    cv.create_window(CW, px(292), window=chk)
+    if auto.get():
+        cv.itemconfig(note, text=ON_NOTE, fill=TEAL)
+    elif not _is_frozen():
+        cv.itemconfig(note, text="(Auto-start is available in the packaged .exe.)")
+
+    root.protocol("WM_DELETE_WINDOW", close)
+    root.bind("<Escape>", lambda e: close())
+
+    # Launched at login: stay out of the way until League is actually up.
+    hidden = "--autostart" in sys.argv
+    _was_hidden = hidden
+    if hidden:
+        root.withdraw()
 
     def poll():
-        # client.conn is set by the browser's polling; also probe directly so the
-        # dot turns green as soon as League is open, even before the site is loaded.
+        global _was_hidden
         connected = bool(client.conn) or bool(find_client())
         if connected:
-            cv.itemconfig(status, text="●  League detected — you're all set", fill=TEAL)
+            cv.itemconfig(status, text="●  League detected - you're all set", fill=TEAL)
         else:
-            cv.itemconfig(status, text="●  Waiting for League…", fill=GREY)
+            cv.itemconfig(status, text="●  Waiting for League...", fill=GREY)
+        if connected and _was_hidden:
+            _was_hidden = False
+            try:
+                root.deiconify()
+                root.lift()
+                _on_map()
+            except Exception:
+                pass
         root.after(4000, poll)
 
     root.after(600, poll)
     _hide_windows_console()
+    if custom_bar and not hidden:
+        root.after(50, lambda: _force_taskbar_button(root))
     root.mainloop()
 
 
