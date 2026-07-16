@@ -264,8 +264,8 @@ def get_live():
         for it in p.get("items", []):
             # Use Data Dragon's gold.total (the FULL value of the item). The live client's own
             # `price` field is the combine/recipe cost, so summing it undercounts a finished
-            # build ~4x (a 40-min full build read ~3.5k instead of ~16k). Fall back to it only
-            # if Data Dragon has no entry for the id.
+            # build ~4x (a real 40-min full build read ~3.5k instead of ~16k). Fall back to it
+            # only if Data Dragon has no entry for the id.
             price = prices.get(str(it.get("itemID")))
             if price is None:
                 price = it.get("price") or 0
@@ -278,12 +278,22 @@ def get_live():
                         "itemsGold": gold,
                         "riotId": p.get("riotIdGameName") or p.get("summonerName"),
                         "dead": p.get("isDead", False)})
+    # objective takedowns (drakes, barons, heralds, grubs) — the site maps the killer's name
+    # to a team and folds these into the win-chance and team stats
+    OBJ_EVENTS = {"DragonKill", "BaronKill", "HeraldKill", "HordeKill", "AtakhanKill"}
+    objectives = []
+    for e in ((d.get("events") or {}).get("Events") or []):
+        if e.get("EventName") in OBJ_EVENTS:
+            objectives.append({"name": e.get("EventName"), "killer": e.get("KillerName"),
+                               "dragonType": e.get("DragonType"), "t": e.get("EventTime"),
+                               "stolen": e.get("Stolen")})
     ap = d.get("activePlayer") or {}
     return {"inGame": True,
             "gameTime": (d.get("gameData") or {}).get("gameTime"),
             "me": {"riotId": (ap.get("riotIdGameName") or ap.get("summonerName") or
                               (ap.get("riotId") or "").split("#")[0]),
                    "gold": ap.get("currentGold"), "level": ap.get("level")},
+            "objectives": objectives,
             "players": players}
 
 
@@ -347,7 +357,7 @@ def _hide_windows_console():
 
 # palette (matches the website)
 BG, PANEL = "#010a13", "#0a1420"
-GOLD, GOLD_LIGHT = "#c8aa6e", "#f0e6d2"
+GOLD, GOLD_LIGHT, GOLD_DARK = "#c8aa6e", "#f0e6d2", "#463714"
 TEAL, GREY, GREY_DIM = "#0ac8b9", "#a09b8c", "#5b5a56"
 
 
@@ -371,11 +381,14 @@ def _enable_dpi_awareness():
         return 1.0
 
 
-def _draw_emblem(cv, scale=1.0):
+def _draw_emblem(cv, scale=1.0, ox=None, oy=None):
     """Hextech crest (shield + targeting reticle + teal core), scaled 2x from the
-    64-unit logo so it matches the site's favicon/logo."""
+    64-unit logo so it matches the site's favicon/logo. ~128*scale px square."""
     s = 2.0 * scale
-    ox = oy = 6 * scale
+    if ox is None:
+        ox = 6 * scale
+    if oy is None:
+        oy = 6 * scale
 
     def p(x, y):
         return (ox + x * s, oy + y * s)
@@ -395,6 +408,9 @@ def _draw_emblem(cv, scale=1.0):
     cv.create_polygon([c for pt in inner for c in pt], fill=GOLD_LIGHT, outline="")
 
 
+SHAPE_KEY = "#ff00fe"   # colour keyed to transparent for the shaped window (never used in art)
+
+
 def run_gui():
     sc = _enable_dpi_awareness()        # MUST precede Tk() or the window renders blurry
     import tkinter as tk
@@ -409,33 +425,59 @@ def run_gui():
     except Exception:
         pass
     root.title("LoL Counter Picker Companion")
-    root.configure(bg=BG)
+
+    # Shield-shaped window: borderless, with one colour keyed out so only the crest shows.
+    # -transparentcolor is Windows-only; everywhere else keep a normal rectangular window.
+    shaped = IS_WIN
+    if shaped:
+        try:
+            root.overrideredirect(True)
+            root.wm_attributes("-transparentcolor", SHAPE_KEY)
+        except Exception:
+            shaped = False
+            try:
+                root.overrideredirect(False)
+            except Exception:
+                pass
+    root.configure(bg=SHAPE_KEY if shaped else BG)
     root.resizable(False, False)
-    W, H = px(360), px(424)
+
+    W, H = px(380), px(560)
     try:
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
         root.geometry(f"{W}x{H}+{(sw - W) // 2}+{(sh - H) // 3}")
     except Exception:
         root.geometry(f"{W}x{H}")
 
-    tk.Frame(root, bg=GOLD, height=px(3)).pack(fill="x")       # gold top rule
-    body = tk.Frame(root, bg=BG)
-    body.pack(fill="both", expand=True, padx=px(28), pady=(px(22), px(20)))
+    cv = tk.Canvas(root, width=W, height=H, bg=SHAPE_KEY if shaped else BG,
+                   highlightthickness=0, bd=0)
+    cv.pack(fill="both", expand=True)
 
-    cv = tk.Canvas(body, width=px(140), height=px(150), bg=BG, highlightthickness=0)
-    cv.pack()
-    _draw_emblem(cv, sc)
+    # crest silhouette: wide body for the text, tapering to a point at the bottom
+    pts = [(0.068 * W, 0.052 * H), (0.50 * W, 0.017 * H), (0.932 * W, 0.052 * H),
+           (0.932 * W, 0.600 * H), (0.50 * W, 0.983 * H), (0.068 * W, 0.600 * H)]
+    if shaped:
+        cv.create_polygon([c for p in pts for c in p], fill=BG,
+                          outline=GOLD, width=px(3), joinstyle="round")
+        inner = [(W / 2 + (x - W / 2) * 0.92, H * 0.05 + (y - H * 0.05) * 0.94) for x, y in pts]
+        cv.create_polygon([c for p in inner for c in p], fill="",
+                          outline=GOLD_DARK, width=px(1), joinstyle="round")
+    else:
+        cv.create_rectangle(0, 0, W, H, fill=BG, outline="")
+        cv.create_line(0, px(2), W, px(2), fill=GOLD, width=px(3))
 
-    tk.Label(body, text="LoL Counter Picker", bg=BG, fg=GOLD_LIGHT,
-             font=("Georgia", 17, "bold")).pack(pady=(px(8), 0))
-    tk.Label(body, text="C O M P A N I O N", bg=BG, fg=GOLD,
-             font=("Segoe UI", 9, "bold")).pack(pady=(px(2), px(14)))
+    _draw_emblem(cv, sc * 0.9, ox=W / 2 - 57.6 * sc, oy=px(58))
 
-    status = tk.Label(body, text="●  Waiting for League…", bg=BG, fg=GREY,
-                      font=("Segoe UI", 10))
-    status.pack()
-    tk.Label(body, text="Keep this open while you play.\nClose it any time to stop.",
-             bg=BG, fg=GREY_DIM, font=("Segoe UI", 9), justify="center").pack(pady=(px(10), px(16)))
+    cv.create_text(W / 2, px(212), text="LoL Counter Picker", fill=GOLD_LIGHT,
+                   font=("Georgia", 16, "bold"))
+    cv.create_text(W / 2, px(238), text="C O M P A N I O N", fill=GOLD,
+                   font=("Segoe UI", 8, "bold"))
+    status = cv.create_text(W / 2, px(274), text="●  Waiting for League…", fill=GREY,
+                            font=("Segoe UI", 10))
+    cv.create_text(W / 2, px(308), text="Keep this open while you play.",
+                   fill=GREY_DIM, font=("Segoe UI", 9))
+    cv.create_text(W / 2, px(328), text="Close it any time to stop.",
+                   fill=GREY_DIM, font=("Segoe UI", 9))
 
     def close():
         os._exit(0)
@@ -444,22 +486,41 @@ def run_gui():
         import webbrowser
         webbrowser.open("https://lolcounterpicker.com")
 
-    tk.Button(body, text="Open LoL Counter Picker", command=open_site, bg=GOLD, fg=BG,
-              activebackground=GOLD_LIGHT, activeforeground=BG, relief="flat",
-              font=("Segoe UI", 10, "bold"), padx=px(22), pady=px(8),
-              cursor="hand2", borderwidth=0).pack(pady=(0, px(9)))
-    tk.Button(body, text="Close", command=close, bg=PANEL, fg=GREY,
-              activebackground=PANEL, activeforeground=GOLD_LIGHT, relief="flat",
-              font=("Segoe UI", 9), padx=px(18), pady=px(4),
-              cursor="hand2", borderwidth=0).pack()
+    open_btn = tk.Button(root, text="Open LoL Counter Picker", command=open_site, bg=GOLD, fg=BG,
+                         activebackground=GOLD_LIGHT, activeforeground=BG, relief="flat",
+                         font=("Segoe UI", 10, "bold"), padx=px(14), pady=px(7),
+                         cursor="hand2", borderwidth=0)
+    cv.create_window(W / 2, px(374), window=open_btn)
+    close_btn = tk.Button(root, text="Close", command=close, bg=BG, fg=GREY,
+                          activebackground=BG, activeforeground=GOLD_LIGHT, relief="flat",
+                          font=("Segoe UI", 9), padx=px(10), pady=px(3),
+                          cursor="hand2", borderwidth=0, highlightthickness=0)
+    cv.create_window(W / 2, px(424), window=close_btn)
     root.protocol("WM_DELETE_WINDOW", close)
 
+    # borderless window: the crest itself is the drag handle; Esc also closes
+    if shaped:
+        drag = {}
+
+        def _grab(e):
+            drag["x"], drag["y"] = e.x_root - root.winfo_x(), e.y_root - root.winfo_y()
+
+        def _move(e):
+            if drag:
+                root.geometry(f"+{e.x_root - drag['x']}+{e.y_root - drag['y']}")
+
+        cv.bind("<Button-1>", _grab)
+        cv.bind("<B1-Motion>", _move)
+        root.bind("<Escape>", lambda e: close())
+
     def poll():
+        # client.conn is set by the browser's polling; also probe directly so the
+        # dot turns green as soon as League is open, even before the site is loaded.
         connected = bool(client.conn) or bool(find_client())
         if connected:
-            status.config(text="●  League detected — you're all set", fg=TEAL)
+            cv.itemconfig(status, text="●  League detected — you're all set", fill=TEAL)
         else:
-            status.config(text="●  Waiting for League…", fg=GREY)
+            cv.itemconfig(status, text="●  Waiting for League…", fill=GREY)
         root.after(4000, poll)
 
     root.after(600, poll)
@@ -476,6 +537,7 @@ if __name__ == "__main__":
                 setattr(sys, _stream, open(os.devnull, "w"))
             except Exception:
                 pass
+    # start the local server first, then show the little window (GUI on main thread)
     threading.Thread(target=_serve_forever, daemon=True).start()
     force_console = "--console" in sys.argv or os.environ.get("COMPANION_CONSOLE")
     if not force_console:
