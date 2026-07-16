@@ -262,9 +262,13 @@ def get_live():
     for p in d.get("allPlayers", []):
         gold = 0
         for it in p.get("items", []):
-            price = it.get("price")
+            # Use Data Dragon's gold.total (the FULL value of the item). The live client's own
+            # `price` field is the combine/recipe cost, so summing it undercounts a finished
+            # build ~4x (a 40-min full build read ~3.5k instead of ~16k). Fall back to it only
+            # if Data Dragon has no entry for the id.
+            price = prices.get(str(it.get("itemID")))
             if price is None:
-                price = prices.get(str(it.get("itemID")), 0)
+                price = it.get("price") or 0
             gold += (price or 0) * (it.get("count") or 1)
         sc = p.get("scores") or {}
         players.append({"champion": p.get("championName"), "team": p.get("team"),
