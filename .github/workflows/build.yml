@@ -31,15 +31,17 @@ jobs:
       - name: Install PyInstaller
         run: pip install pyinstaller
 
+      # --windowed = GUI subsystem: Windows never creates a console, so launching the app
+      # doesn't flash a terminal before the window appears.
       - name: Build (Windows)
         if: runner.os == 'Windows'
-        run: pyinstaller --onefile --console --name CounterPickerCompanion --icon companion.ico bridge.py
+        run: pyinstaller --onefile --windowed --name CounterPickerCompanion --icon companion.ico bridge.py
 
       - name: Build (macOS)
         if: runner.os == 'macOS'
         run: |
-          pyinstaller --onefile --console --name CounterPickerCompanion bridge.py
-          # .command so double-clicking in Finder opens Terminal and runs it
+          pyinstaller --onefile --windowed --name CounterPickerCompanion bridge.py
+          # .command so double-clicking in Finder runs it
           mv dist/CounterPickerCompanion dist/CounterPickerCompanion.command
           chmod +x dist/CounterPickerCompanion.command
 

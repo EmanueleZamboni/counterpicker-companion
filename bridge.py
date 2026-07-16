@@ -347,11 +347,31 @@ GOLD, GOLD_LIGHT = "#c8aa6e", "#f0e6d2"
 TEAL, GREY, GREY_DIM = "#0ac8b9", "#a09b8c", "#5b5a56"
 
 
-def _draw_emblem(cv):
+def _enable_dpi_awareness():
+    """Tell Windows we handle DPI ourselves. Without this the OS bitmap-stretches the window
+    on a scaled display, which is what makes the text look low-res/blurry.
+    Must run BEFORE Tk is created. Returns the display scale (1.0 = 96dpi)."""
+    if not IS_WIN:
+        return 1.0
+    try:
+        import ctypes
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)   # per-monitor aware (Win 8.1+)
+        except Exception:
+            ctypes.windll.user32.SetProcessDPIAware()        # older fallback
+        hdc = ctypes.windll.user32.GetDC(0)
+        dpi = ctypes.windll.gdi32.GetDeviceCaps(hdc, 88)     # LOGPIXELSX
+        ctypes.windll.user32.ReleaseDC(0, hdc)
+        return max(1.0, dpi / 96.0)
+    except Exception:
+        return 1.0
+
+
+def _draw_emblem(cv, scale=1.0):
     """Hextech crest (shield + targeting reticle + teal core), scaled 2x from the
     64-unit logo so it matches the site's favicon/logo."""
-    s = 2.0
-    ox = oy = 6
+    s = 2.0 * scale
+    ox = oy = 6 * scale
 
     def p(x, y):
         return (ox + x * s, oy + y * s)
@@ -372,37 +392,46 @@ def _draw_emblem(cv):
 
 
 def run_gui():
+    sc = _enable_dpi_awareness()        # MUST precede Tk() or the window renders blurry
     import tkinter as tk
 
+    def px(v):                          # pixel sizes don't follow tk scaling — scale them here
+        return max(1, int(round(v * sc)))
+
     root = tk.Tk()
+    # fonts are given in points, so tk scaling makes them render at native DPI (crisp, not stretched)
+    try:
+        root.tk.call("tk", "scaling", sc * 1.3333)
+    except Exception:
+        pass
     root.title("LoL Counter Picker Companion")
     root.configure(bg=BG)
     root.resizable(False, False)
-    W, H = 360, 424
+    W, H = px(360), px(424)
     try:
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
         root.geometry(f"{W}x{H}+{(sw - W) // 2}+{(sh - H) // 3}")
     except Exception:
         root.geometry(f"{W}x{H}")
 
-    tk.Frame(root, bg=GOLD, height=3).pack(fill="x")           # gold top rule
+    tk.Frame(root, bg=GOLD, height=px(3)).pack(fill="x")       # gold top rule
     body = tk.Frame(root, bg=BG)
-    body.pack(fill="both", expand=True, padx=28, pady=(22, 20))
+    body.pack(fill="both", expand=True, padx=px(28), pady=(px(22), px(20)))
 
-    cv = tk.Canvas(body, width=140, height=150, bg=BG, highlightthickness=0)
+    cv = tk.Canvas(body, width=px(140), height=px(150), bg=BG, highlightthickness=0)
     cv.pack()
-    _draw_emblem(cv)
+    _draw_emblem(cv, sc)
 
     tk.Label(body, text="LoL Counter Picker", bg=BG, fg=GOLD_LIGHT,
-             font=("Georgia", 17, "bold")).pack(pady=(8, 0))
+             font=("Georgia", 17, "bold")).pack(pady=(px(8), 0))
     tk.Label(body, text="C O M P A N I O N", bg=BG, fg=GOLD,
-             font=("Segoe UI", 9, "bold")).pack(pady=(2, 14))
+             font=("Segoe UI", 9, "bold")).pack(pady=(px(2), px(14)))
 
     status = tk.Label(body, text="●  Waiting for League…", bg=BG, fg=GREY,
                       font=("Segoe UI", 10))
     status.pack()
     tk.Label(body, text="Keep this open while you play.\nClose it any time to stop.",
-             bg=BG, fg=GREY_DIM, font=("Segoe UI", 9), justify="center").pack(pady=(10, 16))
+             bg=BG, fg=GREY_DIM, font=("Segoe UI", 9), justify="center").pack(pady=(px(10), px(16)))
 
     def close():
         os._exit(0)
@@ -413,11 +442,11 @@ def run_gui():
 
     tk.Button(body, text="Open LoL Counter Picker", command=open_site, bg=GOLD, fg=BG,
               activebackground=GOLD_LIGHT, activeforeground=BG, relief="flat",
-              font=("Segoe UI", 10, "bold"), padx=22, pady=8,
-              cursor="hand2", borderwidth=0).pack(pady=(0, 9))
+              font=("Segoe UI", 10, "bold"), padx=px(22), pady=px(8),
+              cursor="hand2", borderwidth=0).pack(pady=(0, px(9)))
     tk.Button(body, text="Close", command=close, bg=PANEL, fg=GREY,
               activebackground=PANEL, activeforeground=GOLD_LIGHT, relief="flat",
-              font=("Segoe UI", 9), padx=18, pady=4,
+              font=("Segoe UI", 9), padx=px(18), pady=px(4),
               cursor="hand2", borderwidth=0).pack()
     root.protocol("WM_DELETE_WINDOW", close)
 
@@ -435,6 +464,14 @@ def run_gui():
 
 
 if __name__ == "__main__":
+    # Packaged with --windowed (no console, so no terminal flash on launch): stdout/stderr are
+    # None there, and any stray print() would raise. Send them to devnull so nothing can crash.
+    for _stream in ("stdout", "stderr"):
+        if getattr(sys, _stream, None) is None:
+            try:
+                setattr(sys, _stream, open(os.devnull, "w"))
+            except Exception:
+                pass
     threading.Thread(target=_serve_forever, daemon=True).start()
     force_console = "--console" in sys.argv or os.environ.get("COMPANION_CONSOLE")
     if not force_console:
