@@ -815,15 +815,15 @@ def run_gui():
         info = check_update()
 
         def done():
-            base = "Check for updates (v%d)" % CURRENT_VERSION
+            base = "Check for updates"
             if not info:
                 _set_note("Couldn't reach the update server. Try again later.", "#e0674f")
                 update_btn.config(text=base, state="normal")
                 return
             latest, url, notes = info
             if latest <= CURRENT_VERSION:
-                _set_note("You're on the latest version (v%d)." % CURRENT_VERSION, TEAL)
-                update_btn.config(text="Up to date (v%d)" % CURRENT_VERSION, state="normal")
+                _set_note("You're on the latest version.", TEAL)
+                update_btn.config(text="Up to date", state="normal")
                 return
             if not _is_frozen():
                 _set_note("v%d is available — re-download it from the site." % latest, GOLD_LIGHT)
@@ -843,7 +843,7 @@ def run_gui():
         update_btn.config(text="Checking…", state="disabled")
         threading.Thread(target=_update_worker, daemon=True).start()
 
-    update_btn = tk.Button(shell, text="Check for updates (v%d)" % CURRENT_VERSION,
+    update_btn = tk.Button(shell, text="Check for updates",
                            bg=BG, fg=GREY, relief="flat", activebackground=BG,
                            activeforeground=GOLD_LIGHT, font=("Segoe UI", 9),
                            cursor="hand2", borderwidth=0, highlightthickness=0,
