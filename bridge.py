@@ -373,7 +373,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/live":
                 self._send(get_live())
             elif self.path == "/health":
-                self._send({"ok": True, "bridge": "lockin", "version": 2})
+                self._send({"ok": True, "bridge": "lockin", "version": CURRENT_VERSION})
             else:
                 self._send({"error": "not found"}, 404)
         except (BrokenPipeError, ConnectionAbortedError):
@@ -452,6 +452,69 @@ def _draw_emblem(cv, scale=1.0, ox=None, oy=None):
 APP_ID   = "EmanueleZamboni.CounterPicker.Companion"
 RUN_KEY  = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "CounterPickerCompanion"
+
+# Bumped on every shipped build. The site hosts companion-version.json with the latest
+# number + download URL; the GUI compares and can self-update. Keep /health in sync.
+CURRENT_VERSION = 3
+VERSION_URL = "https://lolcounterpicker.com/companion-version.json"
+
+
+# Cloudflare 403s the default python-urllib User-Agent (the "1010" block), so every
+# request to the site must look like a browser.
+_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CounterPickerCompanion"}
+
+
+def check_update():
+    """Fetch the site's version manifest. Returns (latest:int, url:str, notes:str) or None."""
+    try:
+        import urllib.request
+        req = urllib.request.Request(VERSION_URL, headers=_UA)
+        with urllib.request.urlopen(req, timeout=8) as r:
+            d = json.loads(r.read().decode())
+        return int(d.get("version", 0)), d.get("url") or "", d.get("notes") or ""
+    except Exception:
+        return None
+
+
+def apply_update(url):
+    """Download the new exe, then hand off to a tiny .cmd that waits for THIS process to
+    exit (Windows can't overwrite a running exe), swaps the file in place, refreshes the
+    installed copy if there is one, and relaunches. We quit right after spawning it."""
+    if not IS_WIN or not _is_frozen():
+        raise RuntimeError("Updates apply to the packaged .exe.")
+    if not url:
+        raise RuntimeError("No download URL was provided.")
+    import tempfile, shutil, urllib.request
+    target = os.path.abspath(sys.executable)
+    newexe = target + ".new"
+    req = urllib.request.Request(url, headers=_UA)
+    with urllib.request.urlopen(req, timeout=180) as r, open(newexe, "wb") as f:
+        shutil.copyfileobj(r, f)
+    if os.path.getsize(newexe) < 1_000_000:          # sanity: a real build is ~10 MB
+        os.remove(newexe)
+        raise RuntimeError("Downloaded file looks wrong; update aborted.")
+    pid = os.getpid()
+    inst = _installed_exe()
+    refresh_installed = (autostart_enabled()
+                         and os.path.abspath(inst).lower() != target.lower())
+    # Wait-Process (by full path, so a polluted PATH can't shadow it) blocks until we exit;
+    # only then is the exe unlocked and safe to overwrite. A tasklist|find poll is fragile
+    # here — `find` can resolve to a Unix find on some PATHs.
+    ps = r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+    bat = os.path.join(tempfile.gettempdir(), "cp_update_%d.cmd" % pid)
+    lines = [
+        "@echo off",
+        '%s -NoProfile -Command "try{Wait-Process -Id %d -Timeout 120}catch{}"' % (ps, pid),
+        'move /Y "%s" "%s" >nul' % (newexe, target),
+    ]
+    if refresh_installed:
+        lines.append('copy /Y "%s" "%s" >nul' % (target, inst))
+    lines += ['start "" "%s"' % target, 'del "%~f0"']
+    with open(bat, "w", newline="\r\n") as f:
+        f.write("\r\n".join(lines) + "\r\n")
+    # CREATE_NO_WINDOW so it outlives us with no console flash (DO NOT also pass
+    # DETACHED_PROCESS — the two flags are mutually exclusive and the call silently fails)
+    subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000, close_fds=True)
 
 
 def _icon_path():
@@ -743,6 +806,49 @@ def run_gui():
     refresh_install_ui()
     if not autostart_enabled() and not _is_frozen():
         cv.itemconfig(note, text="(Install is available in the packaged .exe.)")
+
+    # ---- self-update ------------------------------------------------------
+    def _set_note(txt, color):
+        cv.itemconfig(note, text=txt, fill=color)
+
+    def _update_worker():
+        info = check_update()
+
+        def done():
+            base = "Check for updates (v%d)" % CURRENT_VERSION
+            if not info:
+                _set_note("Couldn't reach the update server. Try again later.", "#e0674f")
+                update_btn.config(text=base, state="normal")
+                return
+            latest, url, notes = info
+            if latest <= CURRENT_VERSION:
+                _set_note("You're on the latest version (v%d)." % CURRENT_VERSION, TEAL)
+                update_btn.config(text="Up to date (v%d)" % CURRENT_VERSION, state="normal")
+                return
+            if not _is_frozen():
+                _set_note("v%d is available — re-download it from the site." % latest, GOLD_LIGHT)
+                update_btn.config(text=base, state="normal")
+                return
+            _set_note("Downloading v%d…" % latest, TEAL)
+            try:
+                apply_update(url)
+                _set_note("Update ready — restarting…", TEAL)
+                root.after(600, lambda: os._exit(0))
+            except Exception as ex:
+                _set_note(str(ex), "#e0674f")
+                update_btn.config(text=base, state="normal")
+        root.after(0, done)
+
+    def do_update():
+        update_btn.config(text="Checking…", state="disabled")
+        threading.Thread(target=_update_worker, daemon=True).start()
+
+    update_btn = tk.Button(shell, text="Check for updates (v%d)" % CURRENT_VERSION,
+                           bg=BG, fg=GREY, relief="flat", activebackground=BG,
+                           activeforeground=GOLD_LIGHT, font=("Segoe UI", 9),
+                           cursor="hand2", borderwidth=0, highlightthickness=0,
+                           disabledforeground=GREY_DIM, command=do_update)
+    cv.create_window(CW, px(374), window=update_btn)
 
     root.protocol("WM_DELETE_WINDOW", close)
     root.bind("<Escape>", lambda e: close())
