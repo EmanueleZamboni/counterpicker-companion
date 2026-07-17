@@ -70,10 +70,51 @@ def _creds_from_lockfile():
     return None
 
 
+def _league_process_running():
+    """Cheap (~1ms, in-process) check that LeagueClientUx.exe exists, via a Toolhelp
+    snapshot. The credential scan below launches a whole powershell.exe + WMI query
+    (~300ms of CPU) — doing THAT every few seconds while a game is running is what
+    made League stutter with the site open. Never scan unless this says League is up."""
+    if not IS_WIN:
+        return bool(_creds_from_lockfile())
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class PE32(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                        ("th32ProcessID", wintypes.DWORD),
+                        ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+                        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                        ("th32ParentProcessID", wintypes.DWORD),
+                        ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+                        ("szExeFile", ctypes.c_char * 260)]
+
+        k32 = ctypes.windll.kernel32
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)   # TH32CS_SNAPPROCESS
+        if snap in (-1, 0):
+            return True                                # can't tell: allow the real scan
+        try:
+            e = PE32()
+            e.dwSize = ctypes.sizeof(PE32)
+            ok = k32.Process32First(snap, ctypes.byref(e))
+            while ok:
+                if e.szExeFile.decode(errors="ignore").lower() == "leagueclientux.exe":
+                    return True
+                ok = k32.Process32Next(snap, ctypes.byref(e))
+            return False
+        finally:
+            k32.CloseHandle(snap)
+    except Exception:
+        return True
+
+
 def find_client():
     """Locate LeagueClientUx and return (port, auth_header) or None."""
     try:
         if IS_WIN:
+            if not _league_process_running():
+                return None                            # League closed: skip the heavy scan
             out = subprocess.run(
                 ["powershell", "-NoProfile", "-Command",
                  "(Get-CimInstance Win32_Process -Filter \"Name='LeagueClientUx.exe'\").CommandLine"],
@@ -443,12 +484,30 @@ def autostart_enabled():
         return False
 
 
+def _startmenu_lnk():
+    return os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
+                        "Microsoft", "Windows", "Start Menu", "Programs",
+                        "CounterPicker Companion.lnk")
+
+
+def _make_startmenu_shortcut(target):
+    """Start-menu .lnk so the installed companion is searchable like a real app.
+    One-shot COM call via PowerShell; single quotes in paths are doubled (PS escaping)."""
+    q = lambda s: s.replace("'", "''")
+    ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');"
+          "$s.TargetPath='%s';$s.WorkingDirectory='%s';$s.IconLocation='%s';$s.Save()"
+          % (q(_startmenu_lnk()), q(target), q(os.path.dirname(target)), q(target)))
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps], timeout=30,
+                   capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+
+
 def autostart_set(on):
-    """ON  = install a copy under %LOCALAPPDATA%\\CounterPicker and register it in the
-             HKCU Run key (per-user, NO admin prompt). It starts hidden at login and
-             only shows itself once League is actually running (--autostart).
-       OFF = delete the Run entry and the installed copy. Nothing is left behind:
-             unchecked really means portable."""
+    """ON  = install a copy under %LOCALAPPDATA%\\CounterPicker, register it in the
+             HKCU Run key (per-user, NO admin prompt) and add a Start-menu shortcut.
+             It starts hidden at login and only shows itself once League is actually
+             running (--autostart).
+       OFF = delete the Run entry, the shortcut and the installed copy. Nothing is
+             left behind: uninstalled really means portable."""
     if not IS_WIN:
         raise RuntimeError("Auto-start is Windows-only for now.")
     import winreg
@@ -462,10 +521,18 @@ def autostart_set(on):
             shutil.copy2(sys.executable, dest)
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
             winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, '"%s" --autostart' % dest)
+        try:
+            _make_startmenu_shortcut(dest)
+        except Exception:
+            pass                     # shortcut is a nicety; install still counts
     else:
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
                 winreg.DeleteValue(k, RUN_NAME)
+        except OSError:
+            pass
+        try:
+            os.remove(_startmenu_lnk())
         except OSError:
             pass
         dest = _installed_exe()
@@ -626,32 +693,56 @@ def run_gui():
                          cursor="hand2", borderwidth=0)
     cv.create_window(CW, px(240), window=open_btn)
 
-    # ---- optional auto-start ---------------------------------------------
-    ON_NOTE = ("Installed. It waits quietly in the background and opens itself "
-               "when League starts.")
+    # ---- optional install (auto-start with League) ------------------------
+    ON_NOTE = ("Installed: in your Start menu, starts with Windows and opens "
+               "by itself when League does.")
     OFF_NOTE = "Portable: nothing installed, nothing in the registry."
-    auto = tk.BooleanVar(value=autostart_enabled())
-    note = cv.create_text(CW, px(324), text="", fill=GREY_DIM, font=("Segoe UI", 8),
+    note = cv.create_text(CW, px(330), text="", fill=GREY_DIM, font=("Segoe UI", 8),
                           width=W - px(50), justify="center")
 
-    def on_toggle():
-        try:
-            autostart_set(auto.get())
-            cv.itemconfig(note, text=ON_NOTE if auto.get() else OFF_NOTE,
-                          fill=TEAL if auto.get() else GREY_DIM)
-        except Exception as ex:
-            auto.set(not auto.get())            # roll the checkbox back, it didn't happen
-            cv.itemconfig(note, text=str(ex), fill="#e0674f")
+    install_btn = tk.Button(shell, text="", bg=PANEL, fg=GOLD_LIGHT, relief="flat",
+                            activebackground=GOLD_DARK, activeforeground=GOLD_LIGHT,
+                            font=("Segoe UI", 9), padx=px(12), pady=px(4),
+                            cursor="hand2", borderwidth=0,
+                            disabledforeground=GREY_DIM)
+    uninstall_btn = tk.Button(shell, text="Uninstall", bg=BG, fg=GREY, relief="flat",
+                              activebackground=BG, activeforeground="#e0674f",
+                              font=("Segoe UI", 9), padx=px(10), pady=px(4),
+                              cursor="hand2", borderwidth=0,
+                              disabledforeground=GREY_DIM)
 
-    chk = tk.Checkbutton(shell, text="Start with Windows, open when League does", variable=auto,
-                         command=on_toggle, bg=BG, fg=GREY, selectcolor=PANEL,
-                         activebackground=BG, activeforeground=GOLD_LIGHT, font=("Segoe UI", 9),
-                         cursor="hand2", borderwidth=0, highlightthickness=0, anchor="w")
-    cv.create_window(CW, px(292), window=chk)
-    if auto.get():
-        cv.itemconfig(note, text=ON_NOTE, fill=TEAL)
-    elif not _is_frozen():
-        cv.itemconfig(note, text="(Auto-start is available in the packaged .exe.)")
+    def refresh_install_ui(err=None):
+        inst = autostart_enabled()
+        install_btn.config(text="Installed ✓" if inst else "Install · open with League",
+                           state="disabled" if inst else "normal")
+        uninstall_btn.config(state="normal" if inst else "disabled")
+        if err:
+            cv.itemconfig(note, text=err, fill="#e0674f")
+        else:
+            cv.itemconfig(note, text=ON_NOTE if inst else OFF_NOTE,
+                          fill=TEAL if inst else GREY_DIM)
+
+    def do_install():
+        try:
+            autostart_set(True)
+            refresh_install_ui()
+        except Exception as ex:
+            refresh_install_ui(str(ex))
+
+    def do_uninstall():
+        try:
+            autostart_set(False)
+            refresh_install_ui()
+        except Exception as ex:
+            refresh_install_ui(str(ex))
+
+    install_btn.config(command=do_install)
+    uninstall_btn.config(command=do_uninstall)
+    cv.create_window(CW - px(52), px(296), window=install_btn)
+    cv.create_window(CW + px(88), px(296), window=uninstall_btn)
+    refresh_install_ui()
+    if not autostart_enabled() and not _is_frozen():
+        cv.itemconfig(note, text="(Install is available in the packaged .exe.)")
 
     root.protocol("WM_DELETE_WINDOW", close)
     root.bind("<Escape>", lambda e: close())
@@ -664,7 +755,9 @@ def run_gui():
 
     def poll():
         global _was_hidden
-        connected = bool(client.conn) or bool(find_client())
+        # status dot only needs "is League up", which the cheap process check answers;
+        # credentials are established lazily by the server thread when actually needed
+        connected = bool(client.conn) or _league_process_running()
         if connected:
             cv.itemconfig(status, text="●  League detected - you're all set", fill=TEAL)
         else:
